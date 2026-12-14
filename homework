@@ -1,3 +1,17 @@
-x = int(input("Введите число x: "))
-y = int(input("Введите степень y: "))
-print(x, "в степени", y, "=", x ** y)
+1
+def find_min_index(lst):
+    min_index = 0
+    for i in range(1, len(lst)):
+        if lst[i] < lst[min_index]:
+            min_index = i
+    return min_index
+
+print(find_min_index([3, 7, 1, 9, 4]))  
+print(find_min_index([5, 2, 8]))        
+2
+def sort_numbers(s):
+    numbers = [int(x) for x in s.split()]
+    numbers.sort()
+    return " ".join(str(n) for n in numbers)
+
+print(sort_numbers("9 3 7 1 4")) 
