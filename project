@@ -1,0 +1,458 @@
+import tkinter as tk
+import random
+import time
+
+WIDTH, HEIGHT, CELL = 880, 640, 40
+STEP = 2
+BULLET_SPEED = 36
+WIN_SCORE = 10
+SHIELD_TIME = 3.0        # сколько секунд держится щит
+COLS, ROWS = WIDTH // CELL, HEIGHT // CELL
+DIRS = [(0, -1), (0, 1), (-1, 0), (1, 0)]
+
+# стартовые позиции: возрождение происходит именно здесь
+STARTS = [(CELL, CELL), ((COLS - 2) * CELL, (ROWS - 2) * CELL),
+          ((COLS - 2) * CELL, CELL), (CELL, (ROWS - 2) * CELL)]
+
+BAD = {(1, 1), (COLS - 2, 1), (1, ROWS - 2), (COLS - 2, ROWS - 2)}
+BAD |= {(x + a, y + b) for x, y in BAD for a, b in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)]}
+
+root = tk.Tk()
+root.title("Танчики")
+canvas = tk.Canvas(root, width=WIDTH, height=HEIGHT, bg="#2b2b2b", highlightthickness=0)
+canvas.pack()
+
+walls, bombs, bullets, tanks, pressed = [], [], [], [], set()
+game_over = False
+
+
+def ov(a, b):
+    return not (a[2] <= b[0] or a[0] >= b[2] or a[3] <= b[1] or a[1] >= b[3])
+
+
+def free_cell():
+    for _ in range(200):
+        cx, cy = random.randint(1, COLS - 2), random.randint(1, ROWS - 2)
+        if (cx, cy) in BAD:
+            continue
+        r = (cx * CELL, cy * CELL, cx * CELL + CELL, cy * CELL + CELL)
+        if any(ov(r, w["rect"]) for w in walls):
+            continue
+        if any((cx, cy) == b["c"] for b in bombs):
+            continue
+        if any(ov(r, t.rect()) for t in tanks):
+            continue
+        return (cx, cy)
+    return None
+
+
+def build_walls():
+    for w in walls:
+        for i in w["ids"]:
+            canvas.delete(i)
+    walls.clear()
+    for count, brick in [(12, True), (5, False)]:
+        for _ in range(count):
+            f = free_cell()
+            if not f:
+                continue
+            x, y = f[0] * CELL, f[1] * CELL
+            ids = [canvas.create_rectangle(x, y, x + CELL, y + CELL,
+                                           fill="#b5651d" if brick else "#9aa0a6",
+                                           outline="#6b3410" if brick else "#565b60",
+                                           width=2)]
+            if brick:
+                for k in range(1, 4):
+                    ids.append(canvas.create_line(x, y + k * 10, x + CELL, y + k * 10,
+                                                  fill="#6b3410", width=2))
+                for k in range(4):
+                    for sx in ([20] if k % 2 == 0 else [10, 30]):
+                        ids.append(canvas.create_line(x + sx, y + k * 10,
+                                                      x + sx, y + k * 10 + 10,
+                                                      fill="#6b3410", width=2))
+            else:
+                ids.append(canvas.create_rectangle(x + 8, y + 8, x + CELL - 8, y + CELL - 8,
+                                                   outline="#d7dadd", width=2))
+                for px in (8, CELL - 8):
+                    for py in (8, CELL - 8):
+                        ids.append(canvas.create_oval(x + px - 3, y + py - 3,
+                                                      x + px + 3, y + py + 3,
+                                                      fill="#d7dadd", width=0))
+            walls.append({"rect": (x, y, x + CELL, y + CELL), "ids": ids, "brick": brick})
+
+
+def line_clear(x1, y1, x2, y2):
+    n = int(max(abs(x2 - x1), abs(y2 - y1)) / 10) + 1
+    for i in range(1, n + 1):
+        px = x1 + (x2 - x1) * i / n
+        py = y1 + (y2 - y1) * i / n
+        for w in walls:
+            r = w["rect"]
+            if r[0] <= px <= r[2] and r[1] <= py <= r[3]:
+                return False
+    return True
+
+
+def spawn_bomb():
+    f = free_cell()
+    if not f:
+        return
+    x, y = f[0] * CELL, f[1] * CELL
+    ids = [canvas.create_rectangle(x + 15, y + 16, x + 25, y + 28,
+                                   fill="#313131", outline="#292929", width=1),
+           canvas.create_rectangle(x + 17, y + 13, x + 23, y + 17,
+                                   fill="#292929", width=0),
+           canvas.create_rectangle(x + 19, y + 10, x + 21, y + 13,
+                                   fill="#4a4a4a", width=0)]
+    bombs.append({"c": f, "ids": ids})
+
+
+def boom_bomb(b):
+    x = b["c"][0] * CELL + CELL / 2
+    y = b["c"][1] * CELL + CELL / 2
+    for i in b["ids"]:
+        canvas.delete(i)
+    bombs.remove(b)
+    f1 = canvas.create_oval(x - 45, y - 45, x + 45, y + 45, fill="#ff5020", width=0)
+    f2 = canvas.create_oval(x - 25, y - 25, x + 25, y + 25, fill="#ffe066", width=0)
+    canvas.after(200, canvas.delete, f1)
+    canvas.after(200, canvas.delete, f2)
+    spawn_bomb()
+
+
+def next_step_danger(tank, d):
+    # окажется ли танк на бомбе, если шагнёт в направлении d
+    cx = tank.x + d[0] * STEP + CELL / 2
+    cy = tank.y + d[1] * STEP + CELL / 2
+    for b in bombs:
+        bx, by = b["c"]
+        r = (bx * CELL + 6, by * CELL + 6, bx * CELL + CELL - 6, by * CELL + CELL - 6)
+        if r[0] <= cx <= r[2] and r[1] <= cy <= r[3]:
+            return True
+    return False
+
+
+class Tank:
+    def __init__(self, idx, color, name, bot=False):
+        self.spawn = STARTS[idx]
+        self.col, self.name, self.bot = color, name, bot
+        self.x, self.y = self.spawn
+        self.dir = random.choice(DIRS)
+        self.sc = 0
+        self.ok = time.time() + SHIELD_TIME
+        self.shield_until = time.time() + SHIELD_TIME
+        self.shield_id = None
+        self.ids, self.lab = [], None
+        self.draw()
+
+    def draw(self):
+        for i in self.ids:
+            canvas.delete(i)
+        x, y = self.x, self.y
+        cx, cy = x + CELL / 2, y + CELL / 2
+        self.ids = [canvas.create_rectangle(x + 2, y + 2, x + 11, y + CELL - 2,
+                                            fill="#1e1e1e", width=0),
+                    canvas.create_rectangle(x + CELL - 11, y + 2, x + CELL - 2, y + CELL - 2,
+                                            fill="#1e1e1e", width=0),
+                    canvas.create_rectangle(x + 11, y + 7, x + CELL - 11, y + CELL - 7,
+                                            fill=self.col, outline="#111", width=2),
+                    canvas.create_line(cx, cy, cx + self.dir[0] * (CELL / 2 + 8),
+                                       cy + self.dir[1] * (CELL / 2 + 8),
+                                       fill="#111", width=6),
+                    canvas.create_oval(cx - 9, cy - 9, cx + 9, cy + 9,
+                                       fill=self.col, outline="#111", width=2)]
+
+    def draw_shield(self):
+        if self.shield_id:
+            canvas.delete(self.shield_id)
+            self.shield_id = None
+        if time.time() < self.shield_until:
+            if int(time.time() * 6) % 2 == 0:
+                self.shield_id = canvas.create_rectangle(self.x - 4, self.y - 4,
+                                                         self.x + CELL + 4, self.y + CELL + 4,
+                                                         outline="#54e0e8", width=2,
+                                                         dash=(5, 4))
+
+    def shielded(self):
+        return time.time() < self.shield_until
+
+    def rect(self):
+        return (self.x, self.y, self.x + CELL, self.y + CELL)
+
+    def ctr(self):
+        return (self.x + CELL / 2, self.y + CELL / 2)
+
+    def place_free(self, nx, ny):
+        r = (nx, ny, nx + CELL, ny + CELL)
+        if nx < 0 or ny < 0 or nx + CELL > WIDTH or ny + CELL > HEIGHT:
+            return False
+        if any(ov(r, w["rect"]) for w in walls):
+            return False
+        return not any(t != self and ov(r, t.rect()) for t in tanks)
+
+    def snap(self, axis):
+        v = round((self.y if axis == 0 else self.x) / CELL) * CELL
+        for c in (v, v - CELL, v + CELL):
+            if 0 <= c <= (HEIGHT if axis == 0 else WIDTH) - CELL:
+                nx, ny = (self.x, c) if axis == 0 else (c, self.y)
+                if self.place_free(nx, ny):
+                    self.x, self.y = nx, ny
+                    return
+
+    def move(self, d):
+        if d != self.dir:
+            self.snap(0 if d[0] else 1)
+        self.dir = d
+        if self.place_free(self.x + d[0] * STEP, self.y + d[1] * STEP):
+            self.x += d[0] * STEP
+            self.y += d[1] * STEP
+        self.draw()
+
+    def shoot(self):
+        if time.time() < self.ok:
+            return
+        self.ok = time.time() + (1.3 if self.bot else 1.0)
+        cx = self.x + CELL / 2 + self.dir[0] * CELL / 2
+        cy = self.y + CELL / 2 + self.dir[1] * CELL / 2
+        bullets.append({"id": canvas.create_oval(cx - 4, cy - 4, cx + 4, cy + 4,
+                                                 fill="#ffd400", width=0),
+                        "dx": self.dir[0], "dy": self.dir[1], "o": self})
+
+    def respawn(self):
+        sx, sy = self.spawn
+        if self.place_free(sx, sy):
+            self.x, self.y = sx, sy
+        else:
+            best = None
+            for _ in range(200):
+                f = free_cell()
+                if f:
+                    d = abs(f[0] * CELL - sx) + abs(f[1] * CELL - sy)
+                    if best is None or d < best[0]:
+                        best = (d, f)
+            if best:
+                self.x, self.y = best[1][0] * CELL, best[1][1] * CELL
+        self.dir = random.choice(DIRS)
+        self.ok = time.time() + SHIELD_TIME
+        self.shield_until = time.time() + SHIELD_TIME
+        self.draw()
+
+    def explode(self):
+        cx, cy = self.ctr()
+        f1 = canvas.create_oval(cx - 26, cy - 26, cx + 26, cy + 26, fill="#ff8830", width=0)
+        f2 = canvas.create_oval(cx - 12, cy - 12, cx + 12, cy + 12, fill="#ffe066", width=0)
+        canvas.after(150, canvas.delete, f1)
+        canvas.after(150, canvas.delete, f2)
+
+
+def add_score(t):
+    t.sc += 1
+    canvas.itemconfig(t.lab, text=t.name + ": " + str(t.sc))
+    if t.sc >= WIN_SCORE:
+        show_game_over(t)
+
+
+def show_game_over(winner):
+    global game_over
+    game_over = True
+    canvas.create_rectangle(0, 0, WIDTH, HEIGHT, fill="#000", stipple="gray75", tags="over")
+    canvas.create_rectangle(WIDTH / 2 - 320, HEIGHT / 2 - 140,
+                            WIDTH / 2 + 320, HEIGHT / 2 + 140,
+                            fill="#1b1b2a", outline=winner.col, width=4, tags="over")
+    canvas.create_text(WIDTH / 2, HEIGHT / 2 - 80, text="Победил " + winner.name + "!",
+                       font=("Arial", 34, "bold"), fill=winner.col, tags="over")
+    canvas.create_text(WIDTH / 2, HEIGHT / 2 + 20,
+                       text="  •  ".join(t.name + ": " + str(t.sc) for t in tanks),
+                       font=("Arial", 16), fill="#ddd", tags="over")
+    canvas.create_text(WIDTH / 2, HEIGHT / 2 + 70, text="нажми R чтобы сыграть снова",
+                       font=("Arial", 14), fill="#9a9a9a", tags="over")
+
+
+def restart():
+    global game_over
+    canvas.delete("over")
+    for b in bullets:
+        canvas.delete(b["id"])
+    bullets.clear()
+    for b in bombs:
+        for i in b["ids"]:
+            canvas.delete(i)
+    bombs.clear()
+    for t in tanks:
+        if t.shield_id:
+            canvas.delete(t.shield_id)
+            t.shield_id = None
+    build_walls()
+    for _ in range(4):
+        spawn_bomb()
+    for t in tanks:
+        t.sc = 0
+        t.x, t.y = t.spawn
+        t.dir = random.choice(DIRS)
+        t.ok = time.time() + SHIELD_TIME
+        t.shield_until = time.time() + SHIELD_TIME
+        canvas.itemconfig(t.lab, text=t.name + ": 0")
+        t.draw()
+    pressed.clear()
+    game_over = False
+
+
+build_walls()
+P = [Tank(0, "#3cb4dc", "Синий"),
+     Tank(1, "#e05050", "Красный", True),
+     Tank(2, "#e8c022", "Жёлтый", True),
+     Tank(3, "#5fd35f", "Зелёный", True)]
+tanks += P
+
+for _ in range(4):
+    spawn_bomb()
+
+P[0].lab = canvas.create_text(20, 20, anchor="w", text="Синий: 0",
+                              font=("Arial", 15, "bold"), fill="#3cb4dc")
+P[2].lab = canvas.create_text(WIDTH / 3, 20, text="Жёлтый: 0",
+                              font=("Arial", 15, "bold"), fill="#e8c022")
+P[3].lab = canvas.create_text(WIDTH * 2 / 3, 20, text="Зелёный: 0",
+                              font=("Arial", 15, "bold"), fill="#5fd35f")
+P[1].lab = canvas.create_text(WIDTH - 20, 20, anchor="e", text="Красный: 0",
+                              font=("Arial", 15, "bold"), fill="#e05050")
+canvas.create_text(WIDTH / 2, 45,
+                   text="Ты — Синий. WASD + Пробел. Щит 3 сек после спавна. До 10 очков. R - заново",
+                   font=("Arial", 12), fill="#9a9a9a")
+
+KEYS1 = {"w": (0, -1), "ц": (0, -1), "s": (0, 1), "ы": (0, 1),
+         "a": (-1, 0), "ф": (-1, 0), "d": (1, 0), "в": (1, 0)}
+
+
+def on_press(e):
+    pressed.add(e.keysym)
+    pressed.add(e.char.lower())
+    if game_over and (e.char.lower() in ("r", "к") or e.keysym.lower() == "r"):
+        restart()
+
+
+def on_release(e):
+    pressed.discard(e.keysym)
+    pressed.discard(e.char.lower())
+
+
+root.bind("<KeyPress>", on_press)
+root.bind("<KeyRelease>", on_release)
+
+
+def ally_between(bot, target):
+    bx, by = bot.ctr()
+    tx, ty = target.ctr()
+    for t in tanks:
+        if t is bot or t is target:
+            continue
+        cx, cy = t.ctr()
+        if abs(cx - bx) < 15 and min(by, ty) < cy < max(by, ty):
+            return True
+        if abs(cy - by) < 15 and min(bx, tx) < cx < max(bx, tx):
+            return True
+    return False
+
+
+def bot_think(bot):
+    bx, by = bot.ctr()
+    alive = [t for t in tanks if t is not bot]
+    targets = [t for t in alive if not t.shielded()] + [t for t in alive if t.shielded()]
+    target = min(targets, key=lambda t: abs(t.ctr()[0] - bx) + abs(t.ctr()[1] - by))
+    tx, ty = target.ctr()
+
+    if (abs(tx - bx) < 15 or abs(ty - by) < 15) and \
+       line_clear(bx, by, tx, ty) and not ally_between(bot, target) and \
+       not target.shielded():
+        if abs(tx - bx) < 15:
+            bot.dir = (0, 1) if ty > by else (0, -1)
+        else:
+            bot.dir = (1, 0) if tx > bx else (-1, 0)
+        bot.draw()
+        bot.shoot()
+        return
+
+    moves = []
+    if abs(tx - bx) > 15:
+        moves.append((1, 0) if tx > bx else (-1, 0))
+    if abs(ty - by) > 15:
+        moves.append((0, 1) if ty > by else (0, -1))
+    extra = []
+    for base in moves:
+        extra.append((-base[1], base[0]))
+        extra.append((base[1], -base[0]))
+    moves += extra
+
+    for d in moves:
+        if bot.place_free(bot.x + d[0] * STEP, bot.y + d[1] * STEP) and \
+           not next_step_danger(bot, d):
+            bot.move(d)
+            return
+
+    bot.dir = random.choice(DIRS)
+    bot.draw()
+
+
+def game_loop():
+    global game_over
+    if not game_over:
+        for k, d in KEYS1.items():
+            if k in pressed:
+                P[0].move(d)
+                break
+        if "space" in pressed:
+            P[0].shoot()
+        for t in P[1:]:
+            bot_think(t)
+
+        for b in bullets[:]:
+            canvas.move(b["id"], b["dx"] * BULLET_SPEED / 16, b["dy"] * BULLET_SPEED / 16)
+            r = tuple(canvas.coords(b["id"]))
+            cx, cy = (r[0] + r[2]) / 2, (r[1] + r[3]) / 2
+            if cx < 0 or cx > WIDTH or cy < 0 or cy > HEIGHT:
+                canvas.delete(b["id"])
+                bullets.remove(b)
+                continue
+            hit = None
+            for w in walls:
+                if ov(r, w["rect"]):
+                    hit = w
+                    break
+            if hit:
+                if hit["brick"]:
+                    for i in hit["ids"]:
+                        canvas.delete(i)
+                    walls.remove(hit)
+                canvas.delete(b["id"])
+                bullets.remove(b)
+                continue
+            for t in tanks:
+                if t != b["o"] and ov(r, t.rect()):
+                    canvas.delete(b["id"])
+                    bullets.remove(b)
+                    if t.shielded():
+                        break
+                    t.explode()
+                    t.respawn()
+                    add_score(b["o"])
+                    break
+
+        for t in tanks:
+            if t.shielded():
+                continue
+            for b in bombs[:]:
+                bx, by = b["c"]
+                br = (bx * CELL, by * CELL, bx * CELL + CELL, by * CELL + CELL)
+                if ov(t.rect(), br):
+                    boom_bomb(b)
+                    t.explode()
+                    t.respawn()
+                    break
+
+        for t in tanks:
+            t.draw_shield()
+
+    root.after(16, game_loop)
+
+
+game_loop()
+root.mainloop()
