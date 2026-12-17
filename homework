@@ -1,17 +1,70 @@
-1
-def find_min_index(lst):
-    min_index = 0
-    for i in range(1, len(lst)):
-        if lst[i] < lst[min_index]:
-            min_index = i
-    return min_index
+import os
 
-print(find_min_index([3, 7, 1, 9, 4]))  
-print(find_min_index([5, 2, 8]))        
-2
-def sort_numbers(s):
-    numbers = [int(x) for x in s.split()]
-    numbers.sort()
-    return " ".join(str(n) for n in numbers)
+with open("string_utils.py", "w", encoding="utf-8") as f:
+    f.write('''"""Модуль для работы со строками."""
 
-print(sort_numbers("9 3 7 1 4")) 
+def to_upper(text):
+    """Преобразует строку в верхний регистр."""
+    return text.upper()
+
+def count_chars(text):
+    """Подсчитывает количество символов в строке."""
+    return len(text)
+
+def is_palindrome(word):
+    """Проверяет, является ли строка палиндромом."""
+    return word[::-1] == word
+''')
+
+with open("random_utils.py", "w", encoding="utf-8") as f:
+    f.write('''"""Модуль для работы со случайными числами и списками."""
+
+import random
+
+def random_int(a, b):
+    """Генерирует случайное целое число в диапазоне [a, b]."""
+    return random.randint(a, b)
+
+def random_list(count, a=0, b=100):
+    """Генерирует список из count случайных чисел в диапазоне [a, b]."""
+    return [random.randint(a, b) for _ in range(count)]
+
+def shuffle_list(lst):
+    """Перемешивает элементы списка."""
+    shuffled = lst.copy()
+    random.shuffle(shuffled)
+    return shuffled
+''')
+
+
+with open("constants.py", "w", encoding="utf-8") as f:
+    f.write('''"""Модуль с константами."""
+
+PI = 3.141592653589793              # Число Пи
+GRAVITATIONAL_CONSTANT = 6.674e-11  # Гравитационная постоянная
+SPEED_OF_LIGHT = 299_792_458        # Скорость света, м/с
+''')
+
+
+import string_utils
+import random_utils
+import constants
+
+print("--- string_utils ---")
+print("Верхний регистр:", string_utils.to_upper("hello world"))
+print("Длина строки:", string_utils.count_chars("hello world"))
+print("Палиндром 'шалаш':", string_utils.is_palindrome("шалаш"))
+print("Палиндром 'python':", string_utils.is_palindrome("python"))
+
+print("\n--- random_utils ---")
+print("Случайное число от 1 до 10:", random_utils.random_int(1, 10))
+print("Случайный список из 5 чисел:", random_utils.random_list(5))
+print("Перемешанный список:", random_utils.shuffle_list([1, 2, 3, 4, 5]))
+
+print("\n--- constants ---")
+print("Длина окружности r=2:", 2 * constants.PI * 2)
+print("Сила притяжения двух тел по 1 кг на расстоянии 1 м:",
+      constants.GRAVITATIONAL_CONSTANT)
+print("Время, за которое свет проходит 1 метр:",
+      1 / constants.SPEED_OF_LIGHT, "сек")
+
